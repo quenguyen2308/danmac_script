@@ -263,7 +263,7 @@
   function createUI() {
     btn = document.createElement('button');
     Object.assign(btn.style, {
-      position: 'fixed', bottom: '20px', right: '20px',
+      position: 'fixed', bottom: '80px', right: '20px',
       zIndex: 99999, padding: '8px 14px', background: '#ff6b00',
       color: '#fff', border: 'none', borderRadius: '6px',
       cursor: 'pointer', fontSize: '13px', fontWeight: 'bold',
