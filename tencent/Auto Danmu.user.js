@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Auto Danmu
 // @namespace    http://tampermonkey.net/
-// @version      2.0
+// @version      2.1
 // @description  Tự động gửi 弹幕 với khoảng cách ngẫu nhiên trên Tencent Video
 // @author       You
 // @match        https://v.qq.com/x/cover/*
@@ -161,6 +161,27 @@
   let sendTimer = null;
   let sendIndex = 0;
 
+  // ===== TRACKING TẬP / SỐ LẦN GỬI =====
+  let currentEpisode = null;
+  let runCount = 0;
+
+  function getCurrentEpisode() {
+    const match = document.title.match(/(\d+)/);
+    if (match) return parseInt(match[1], 10).toString();
+    return null;
+  }
+
+  function checkEpisodeChange() {
+    const newEp = getCurrentEpisode();
+    if (newEp && newEp !== currentEpisode) {
+      if (currentEpisode !== null) {
+        addLogLine(currentEpisode, runCount);
+      }
+      currentEpisode = newEp;
+      runCount = 0;
+    }
+  }
+
   function getAllDocs() {
     const docs = [document];
     for (const iframe of document.querySelectorAll('iframe')) {
@@ -222,6 +243,8 @@
   }
 
   function sendNext() {
+    checkEpisodeChange();
+
     const text = DANMU_LIST[sendIndex % DANMU_LIST.length];
     // 70% có emotion, 30% không
     const emotion = Math.random() < 0.7
@@ -229,6 +252,7 @@
       : '';
     sendDanmu(text + emotion);
     sendIndex++;
+    runCount++;
   }
 
   function scheduleNext() {
@@ -263,7 +287,7 @@
   function createUI() {
     btn = document.createElement('button');
     Object.assign(btn.style, {
-      position: 'fixed', bottom: '20px', right: '20px',
+      position: 'fixed', bottom: '80px', right: '20px',
       zIndex: 99999, padding: '8px 14px', background: '#ff6b00',
       color: '#fff', border: 'none', borderRadius: '6px',
       cursor: 'pointer', fontSize: '13px', fontWeight: 'bold',
@@ -274,9 +298,160 @@
     updateBtn();
   }
 
+  // ====== Panel log số tập / số lần chạy (glassmorphism) ======
+  let logPanel = null;
+  let logList = null;
+  const LOG_ROW_HEIGHT = 30; // px, chiều cao mỗi dòng (đồng bộ với CSS bên dưới)
+  const LOG_MAX_LINES = 5;
+  const PANEL_WIDTH = 200;
+
+  function injectPanelStyles() {
+    if (document.getElementById('auto-log-panel-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'auto-log-panel-styles';
+    style.textContent = `
+      #auto-log-panel {
+        position: fixed;
+        bottom: 200px;
+        right: 20px;
+        z-index: 99999;
+        width: ${PANEL_WIDTH}px;
+        background: linear-gradient(180deg, rgba(28,28,32,0.92), rgba(18,18,22,0.92));
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 14px;
+        box-shadow: 0 8px 24px rgba(0,0,0,0.35), 0 0 0 1px rgba(255,255,255,0.02);
+        overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        color: #7ec7d8;
+      }
+      #auto-log-panel .alp-header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 12px;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.3px;
+        color: #7ec7d8;
+        text-transform: uppercase;
+        border-bottom: 1px solid rgba(255,255,255,0.07);
+      }
+      #auto-log-panel .alp-list {
+        max-height: ${LOG_ROW_HEIGHT * LOG_MAX_LINES}px;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255,255,255,0.25) transparent;
+      }
+      #auto-log-panel .alp-list::-webkit-scrollbar {
+        width: 5px;
+      }
+      #auto-log-panel .alp-list::-webkit-scrollbar-thumb {
+        background: rgba(255,255,255,0.2);
+        border-radius: 3px;
+      }
+      #auto-log-panel .alp-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: ${LOG_ROW_HEIGHT}px;
+        padding: 0 12px;
+        font-size: 12px;
+        border-bottom: 1px solid rgba(255,255,255,0.05);
+        animation: alp-fade-in 0.25s ease;
+      }
+      #auto-log-panel .alp-row:last-child {
+        border-bottom: none;
+      }
+      #auto-log-panel .alp-ep {
+        color: #7ec7d8;
+        font-weight: 500;
+      }
+      #auto-log-panel .alp-count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 26px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(46,204,113,0.15);
+        color: #7ec7d8;
+        font-size: 12px;
+        font-weight: 700;
+      }
+      #auto-log-panel .alp-empty {
+        padding: 14px 12px;
+        font-size: 12px;
+        font-style: italic;
+        color: #7ec7d8;
+        text-align: center;
+        font-weight: 700;
+      }
+      @keyframes alp-fade-in {
+        from { opacity: 0; transform: translateY(4px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function createLogPanel() {
+    injectPanelStyles();
+
+    logPanel = document.createElement('div');
+    logPanel.id = 'auto-log-panel';
+
+    const header = document.createElement('div');
+    header.className = 'alp-header';
+    header.textContent = '🎨🎪🎭 LOGS 🎨🎪🎭';
+    logPanel.appendChild(header);
+
+    logList = document.createElement('div');
+    logList.className = 'alp-list';
+    logPanel.appendChild(logList);
+
+    renderEmptyState();
+    document.body.appendChild(logPanel);
+  }
+
+  function renderEmptyState() {
+    logList.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'alp-empty';
+    empty.textContent = 'Chưa có dữ liệu';
+    logList.appendChild(empty);
+  }
+
+  function addLogLine(episode, count) {
+    if (!logPanel || !logList) return;
+
+    const emptyEl = logList.querySelector('.alp-empty');
+    if (emptyEl) emptyEl.remove();
+
+    const row = document.createElement('div');
+    row.className = 'alp-row';
+
+    const epEl = document.createElement('span');
+    epEl.className = 'alp-ep';
+    epEl.textContent = `🚀 Tập ${episode}`;
+
+    const countEl = document.createElement('span');
+    countEl.className = 'alp-count';
+    countEl.textContent = count;
+
+    row.appendChild(epEl);
+    row.appendChild(countEl);
+    logList.appendChild(row);
+
+    logList.scrollTop = logList.scrollHeight;
+  }
+
   window.addEventListener('load', () => {
     setTimeout(() => {
       createUI();
+      createLogPanel();
+      currentEpisode = getCurrentEpisode();
       if (AUTO_START) start();
     }, 5000);
   });
