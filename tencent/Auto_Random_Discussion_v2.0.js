@@ -155,7 +155,7 @@
       log(`Phát hiện chuyển tập: ${currentEpisode} -> ${newEp}`);
       // Ghi lại dòng log: tập cũ : số lần đã chạy trước khi chuyển tập
       if (currentEpisode !== null) {
-        addLogLine(`${currentEpisode} : ${runCount}`);
+        addLogLine(currentEpisode, runCount);
       }
       currentEpisode = newEp;
       runCount = 0; // reset bộ đếm cho tập mới
@@ -265,9 +265,9 @@
     style.textContent = `
       #auto-log-panel {
         position: fixed;
-        bottom: 450px;
-        right: 24px;
-        z-index: 999999;
+        bottom: 200px;
+        right: 20px;
+        z-index: 99999;
         width: ${PANEL_WIDTH}px;
         background: linear-gradient(180deg, rgba(28,28,32,0.92), rgba(18,18,22,0.92));
         backdrop-filter: blur(10px);
