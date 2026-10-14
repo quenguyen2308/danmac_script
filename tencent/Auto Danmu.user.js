@@ -159,22 +159,28 @@
   // ====================
 
   let sendTimer = null;
-  let sendIndex = 0;
+  let pool = [];
 
   // ===== TRACKING TẬP / SỐ LẦN GỬI =====
   let currentEpisode = null;
   let runCount = 0;
 
   function getCurrentEpisode() {
-    const match = document.title.match(/(\d+)/);
-    if (match) return parseInt(match[1], 10).toString();
+    // 1. Thử trích xuất từ Title trang (VD: 莫离 第02集, 02集, Tập 2)
+    const titleMatch = document.title.match(/(?:第\s*|tập\s*|ep\s*)?(\d+)\s*(?:集|话)?/i);
+    if (titleMatch) return parseInt(titleMatch[1], 10).toString();
+
+    // 2. Thử URL pattern (VD: /x/cover/.../vid.html)
+    const urlMatch = location.pathname.match(/\/x\/cover\/[^/]+\/([^/.]+)/);
+    if (urlMatch) return urlMatch[1];
+
     return null;
   }
 
   function checkEpisodeChange() {
     const newEp = getCurrentEpisode();
     if (newEp && newEp !== currentEpisode) {
-      if (currentEpisode !== null) {
+      if (currentEpisode !== null && runCount > 0) {
         addLogLine(currentEpisode, runCount);
       }
       currentEpisode = newEp;
@@ -184,9 +190,10 @@
 
   function getAllDocs() {
     const docs = [document];
-    for (const iframe of document.querySelectorAll('iframe')) {
+    const iframes = document.querySelectorAll('iframe');
+    for (let i = 0; i < iframes.length; i++) {
       try {
-        const doc = iframe.contentDocument || iframe.contentWindow?.document;
+        const doc = iframes[i].contentDocument || iframes[i].contentWindow?.document;
         if (doc) docs.push(doc);
       } catch (e) {}
     }
@@ -194,9 +201,10 @@
   }
 
   function queryOne(selector) {
-    for (const doc of getAllDocs()) {
+    const docs = getAllDocs();
+    for (let i = 0; i < docs.length; i++) {
       try {
-        const el = doc.querySelector(selector);
+        const el = docs[i].querySelector(selector);
         if (el) return el;
       } catch (e) {}
     }
@@ -213,8 +221,8 @@
       'input[class*="barrage"]',
       'input[class*="danmu"]',
     ];
-    for (const sel of selectors) {
-      const el = queryOne(sel);
+    for (let i = 0; i < selectors.length; i++) {
+      const el = queryOne(selectors[i]);
       if (el) return el;
     }
     return null;
@@ -222,76 +230,111 @@
 
   function sendDanmu(text) {
     const input = findDanmuInput();
-    if (!input) { console.warn('[AutoDanmu] Không tìm thấy input'); return; }
+    if (!input) {
+      console.warn('[AutoDanmu] Không tìm thấy input gửi弹幕');
+      return false;
+    }
 
-    input.focus();
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')
-      .set.call(input, text);
-    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    try {
+      input.focus();
+      const proto = Object.getPrototypeOf(input);
+      const valSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set ||
+                        Object.getOwnPropertyDescriptor(input, 'value')?.set;
+      if (valSetter) {
+        valSetter.call(input, text);
+      } else {
+        input.value = text;
+      }
 
-    setTimeout(() => {
-      ['keydown', 'keypress', 'keyup'].forEach(type =>
-        input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', keyCode: 13, bubbles: true }))
-      );
-      //console.log('[AutoDanmu] 🎁🎁🎁🎁🎁🎁🎁🎁🎁');
-    }, 200);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+
+      setTimeout(() => {
+        ['keydown', 'keypress', 'keyup'].forEach(type =>
+          input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }))
+        );
+      }, 200);
+      return true;
+    } catch (err) {
+      console.error('[AutoDanmu] Lỗi khi gửi danmu:', err);
+      return false;
+    }
   }
 
   function randomDelay() {
     return Math.floor(Math.random() * (SEND_MAX_MS - SEND_MIN_MS + 1)) + SEND_MIN_MS;
   }
 
-  function sendNext() {
-    checkEpisodeChange();
-
-    const text = DANMU_LIST[sendIndex % DANMU_LIST.length];
+  function getNextDanmuText() {
+    if (pool.length === 0) {
+      // Fisher-Yates shuffle để phân bổ nội dung ngẫu nhiên không lặp
+      pool = [...DANMU_LIST];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+    }
+    const text = pool.pop();
     // 70% có emotion, 30% không
-    const emotion = Math.random() < 0.7
+    const emotion = (Math.random() < 0.7 && EMOTION.length > 0)
       ? EMOTION[Math.floor(Math.random() * EMOTION.length)]
       : '';
-    sendDanmu(text + emotion);
-    sendIndex++;
-    runCount++;
+    return text + emotion;
+  }
+
+  function sendNext() {
+    checkEpisodeChange();
+    const content = getNextDanmuText();
+    const ok = sendDanmu(content);
+    if (ok) {
+      runCount++;
+    }
   }
 
   function scheduleNext() {
+    if (!sendTimer) return;
     const delay = randomDelay();
-    //console.log(`[AutoDanmu] Gửi tiếp sau ${(delay / 1000).toFixed(1)}s`);
     sendTimer = setTimeout(() => {
       sendNext();
-      if (sendTimer !== null) scheduleNext();
+      scheduleNext();
     }, delay);
   }
 
   function start() {
     if (sendTimer) return;
+    sendTimer = -1; // Đánh dấu đang active
     sendNext();
     scheduleNext();
     updateBtn();
   }
 
   function stop() {
-    clearTimeout(sendTimer);
-    sendTimer = null;
+    if (sendTimer) {
+      clearTimeout(sendTimer);
+      sendTimer = null;
+    }
     updateBtn();
   }
 
-  let btn;
+  let btn = null;
   function updateBtn() {
     if (!btn) return;
-    btn.textContent = sendTimer ? '⏹ Dừng 弹幕' : '▶ Auto 弹幕';
-    btn.style.background = sendTimer ? '#cc0000' : '#ff6b00';
+    const isActive = Boolean(sendTimer);
+    btn.textContent = isActive ? '⏹ Dừng 弹幕' : '▶ Auto 弹幕';
+    btn.style.background = isActive ? '#cc0000' : '#ff6b00';
   }
 
   function createUI() {
+    if (document.getElementById('auto-danmu-btn')) return;
     btn = document.createElement('button');
+    btn.id = 'auto-danmu-btn';
     Object.assign(btn.style, {
       position: 'fixed', bottom: '80px', right: '20px',
-      zIndex: 99999, padding: '8px 14px', background: '#ff6b00',
+      zIndex: '999999', padding: '8px 14px', background: '#ff6b00',
       color: '#fff', border: 'none', borderRadius: '6px',
       cursor: 'pointer', fontSize: '13px', fontWeight: 'bold',
       boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
+      transition: 'background-color 0.2s ease',
     });
     btn.onclick = () => (sendTimer ? stop() : start());
     document.body.appendChild(btn);
@@ -301,8 +344,8 @@
   // ====== Panel log số tập / số lần chạy (glassmorphism) ======
   let logPanel = null;
   let logList = null;
-  const LOG_ROW_HEIGHT = 30; // px, chiều cao mỗi dòng (đồng bộ với CSS bên dưới)
-  const LOG_MAX_LINES = 5;
+  const LOG_ROW_HEIGHT = 30; // px
+  const LOG_MAX_LINES = 8;
   const PANEL_WIDTH = 200;
 
   function injectPanelStyles() {
@@ -314,7 +357,7 @@
         position: fixed;
         bottom: 200px;
         right: 20px;
-        z-index: 99999;
+        z-index: 999999;
         width: ${PANEL_WIDTH}px;
         background: linear-gradient(180deg, rgba(28,28,32,0.92), rgba(18,18,22,0.92));
         backdrop-filter: blur(10px);
@@ -329,14 +372,16 @@
       #auto-log-panel .alp-header {
         display: flex;
         align-items: center;
+        justify-content: center;
         gap: 6px;
         padding: 8px 12px;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 600;
         letter-spacing: 0.3px;
         color: #7ec7d8;
         text-transform: uppercase;
         border-bottom: 1px solid rgba(255,255,255,0.07);
+        user-select: none;
       }
       #auto-log-panel .alp-list {
         max-height: ${LOG_ROW_HEIGHT * LOG_MAX_LINES}px;
@@ -397,6 +442,12 @@
   }
 
   function createLogPanel() {
+    if (document.getElementById('auto-log-panel')) {
+      logPanel = document.getElementById('auto-log-panel');
+      logList = logPanel.querySelector('.alp-list');
+      return;
+    }
+
     injectPanelStyles();
 
     logPanel = document.createElement('div');
@@ -404,7 +455,7 @@
 
     const header = document.createElement('div');
     header.className = 'alp-header';
-    header.textContent = '🎨🎪🎭 LOGS 🎨🎪🎭';
+    header.textContent = '🎨 DANMU LOGS 🎨';
     logPanel.appendChild(header);
 
     logList = document.createElement('div');
@@ -416,7 +467,8 @@
   }
 
   function renderEmptyState() {
-    logList.innerHTML = '';
+    if (!logList) return;
+    logList.textContent = '';
     const empty = document.createElement('div');
     empty.className = 'alp-empty';
     empty.textContent = 'Chưa có dữ liệu';
@@ -429,6 +481,11 @@
     const emptyEl = logList.querySelector('.alp-empty');
     if (emptyEl) emptyEl.remove();
 
+    // Giới hạn DOM node tránh leak bộ nhớ khi chạy nhiều ngày
+    while (logList.children.length >= 50) {
+      logList.removeChild(logList.firstChild);
+    }
+
     const row = document.createElement('div');
     row.className = 'alp-row';
 
@@ -438,7 +495,7 @@
 
     const countEl = document.createElement('span');
     countEl.className = 'alp-count';
-    countEl.textContent = count;
+    countEl.textContent = String(count);
 
     row.appendChild(epEl);
     row.appendChild(countEl);
@@ -447,12 +504,16 @@
     logList.scrollTop = logList.scrollHeight;
   }
 
-  window.addEventListener('load', () => {
-    setTimeout(() => {
-      createUI();
-      createLogPanel();
-      currentEpisode = getCurrentEpisode();
-      if (AUTO_START) start();
-    }, 5000);
-  });
+  function init() {
+    createUI();
+    createLogPanel();
+    currentEpisode = getCurrentEpisode();
+    if (AUTO_START) start();
+  }
+
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(init, 3000);
+  } else {
+    window.addEventListener('load', () => setTimeout(init, 3000), { once: true });
+  }
 })();

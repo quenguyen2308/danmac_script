@@ -144,32 +144,40 @@
 
   function getVidCid() {
     if (VID_OVERRIDE) return { vid: VID_OVERRIDE, cid: CID_OVERRIDE };
-    let m = location.pathname.match(/\/x\/cover\/([^/]+)\/([^/]+)\.html/);
+    let m = location.pathname.match(/\/x\/cover\/([^/]+)\/([^/.]+)/);
     if (m) return { cid: m[1], vid: m[2] };
-    m = location.pathname.match(/\/x\/page\/([^/]+)\.html/);
+    m = location.pathname.match(/\/x\/page\/([^/.]+)/);
     if (m) return { cid: CID_OVERRIDE, vid: m[1] || detectedVid };
     return { cid: CID_OVERRIDE, vid: detectedVid };
   }
 
   let segmentHooked = false;
   function hookSegmentCapture() {
-    if (segmentHooked) return;
+    if (segmentHooked || !window.fetch) return;
     segmentHooked = true;
     const origFetch = window.fetch;
-    window.fetch = function (resource, init) {
-      const url = typeof resource === 'string' ? resource : resource?.url || '';
+    window.fetch = async function (resource, init) {
       const p = origFetch.apply(this, arguments);
-      if (/\/barrage\/segment\//.test(url)) {
-        const vidMatch = url.match(/\/barrage\/segment\/([^/]+)\//);
-        if (vidMatch && !detectedVid) detectedVid = vidMatch[1];
-        p.then(res => res.clone().json().then(data => {
-          const list = data && data.barrage_list || [];
-          list.forEach(b => {
-            const text = ((b.content || b.text || '') + '').trim();
-            if (text && b.id) contentToBarrageId.set(text, { id: b.id, ts: Date.now() });
-          });
-        }).catch(() => {})).catch(() => {});
-      }
+      try {
+        const url = typeof resource === 'string' ? resource : resource?.url || '';
+        if (url && url.includes('/barrage/segment/')) {
+          const vidMatch = url.match(/\/barrage\/segment\/([^/]+)\//);
+          if (vidMatch && !detectedVid) detectedVid = vidMatch[1];
+          p.then(res => res.clone().json().then(data => {
+            const list = data && data.barrage_list;
+            if (Array.isArray(list)) {
+              const now = Date.now();
+              for (let i = 0; i < list.length; i++) {
+                const b = list[i];
+                const text = ((b.content || b.text || '') + '').trim();
+                if (text && b.id) {
+                  contentToBarrageId.set(text, { id: b.id, ts: now });
+                }
+              }
+            }
+          }).catch(() => {})).catch(() => {});
+        }
+      } catch (err) {}
       return p;
     };
   }
@@ -205,29 +213,42 @@
     if (!item || !item.classList || !item.classList.contains('barrage-item')) return;
     if (item.__autoLikeQueued) return;
     const up = getUpBtn(item);
-    if (up && up.classList.contains('has-up')) return; // đã like rồi (vd user tự like tay)
+    if (up && (up.classList.contains('has-up') || up.classList.contains('active'))) return;
     item.__autoLikeQueued = true;
     barrageQueue.push(item);
+    // Giới hạn hàng đợi tránh tích tụ quá nhiều DOM elements đã trôi qua
+    if (barrageQueue.length > 100) {
+      barrageQueue.splice(0, barrageQueue.length - 100);
+    }
   }
 
   function scanExistingBarrage(doc) {
-    doc.querySelectorAll('.barrage-item').forEach(enqueueBarrageItem);
+    const items = doc.querySelectorAll('.barrage-item');
+    for (let i = 0; i < items.length; i++) {
+      enqueueBarrageItem(items[i]);
+    }
   }
 
   function handleAddedNode(node) {
-    if (node.nodeType !== 1) return;
+    if (!node || node.nodeType !== 1) return;
     if (node.classList && node.classList.contains('barrage-item')) {
       enqueueBarrageItem(node);
     }
     if (node.querySelectorAll) {
-      node.querySelectorAll('.barrage-item').forEach(enqueueBarrageItem);
-      node.querySelectorAll('iframe').forEach(tryAttachIframe);
+      const items = node.querySelectorAll('.barrage-item');
+      for (let i = 0; i < items.length; i++) {
+        enqueueBarrageItem(items[i]);
+      }
+      const iframes = node.querySelectorAll('iframe');
+      for (let i = 0; i < iframes.length; i++) {
+        tryAttachIframe(iframes[i]);
+      }
     }
     if (node.tagName === 'IFRAME') tryAttachIframe(node);
   }
 
   function attachObserver(doc) {
-    if (doc.__autoLikeObserved) return;
+    if (!doc || doc.__autoLikeObserved) return;
     doc.__autoLikeObserved = true;
 
     scanExistingBarrage(doc);
@@ -236,8 +257,11 @@
     if (!root) return;
 
     const mo = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        m.addedNodes.forEach(handleAddedNode);
+      for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i].addedNodes;
+        for (let j = 0; j < added.length; j++) {
+          handleAddedNode(added[j]);
+        }
       }
     });
     mo.observe(root, { childList: true, subtree: true });
@@ -245,30 +269,39 @@
   }
 
   function tryAttachIframe(iframe) {
-    // Luôn đảm bảo có listener 'load' lâu dài (không {once:true}) — nếu iframe điều
-    // hướng sang tập mới (next-episode autoplay), 'load' sẽ fire lại với
-    // contentDocument hoàn toàn mới, cần gắn lại observer cho document mới đó.
+    if (!iframe) return;
     if (!iframe.__autoLikeLoadBound) {
       iframe.__autoLikeLoadBound = true;
       iframe.addEventListener('load', () => tryAttachIframe(iframe));
     }
     try {
       const doc = iframe.contentDocument || iframe.contentWindow?.document;
-      if (doc) attachObserver(doc); // an toàn gọi nhiều lần — tự idempotent theo từng document
+      if (doc) attachObserver(doc);
     } catch (e) {
-      // cross-origin hoặc chưa sẵn sàng — watchdog định kỳ sẽ tự thử lại
+      // cross-origin hoặc chưa sẵn sàng
     }
   }
 
   function attachAllObservers() {
-    getAllDocs().forEach(attachObserver);
-    document.querySelectorAll('iframe').forEach(tryAttachIframe);
+    const docs = getAllDocs();
+    for (let i = 0; i < docs.length; i++) {
+      attachObserver(docs[i]);
+    }
+    const iframes = document.querySelectorAll('iframe');
+    for (let i = 0; i < iframes.length; i++) {
+      tryAttachIframe(iframes[i]);
+    }
   }
 
   function detachAllObservers() {
-    moInstances.forEach(mo => mo.disconnect());
+    for (let i = 0; i < moInstances.length; i++) {
+      moInstances[i].disconnect();
+    }
     moInstances = [];
-    getAllDocs().forEach(doc => { doc.__autoLikeObserved = false; });
+    const docs = getAllDocs();
+    for (let i = 0; i < docs.length; i++) {
+      docs[i].__autoLikeObserved = false;
+    }
     barrageQueue = [];
   }
 

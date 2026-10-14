@@ -36,34 +36,50 @@
 
   // Hàm lấy số tập từ URL hoặc tiêu đề trang
   function getCurrentEpisode() {
-    // Regex này cố gắng tìm số tập từ title (VD: 莫离02集 -> 2)
-    const match = document.title.match(/(\d+)/);
-    if (match) return parseInt(match[1], 10).toString();
-    return null; 
+    // 1. Thử regex tìm số tập từ title (VD: 莫离 第02集, 莫离02集, Tập 2)
+    const titleMatch = document.title.match(/(?:第\s*|tập\s*|ep\s*)?(\d+)\s*(?:集|话)?/i);
+    if (titleMatch) return parseInt(titleMatch[1], 10).toString();
+
+    // 2. Thử URL cover (VD: /x/cover/.../vid.html)
+    const urlMatch = location.pathname.match(/\/x\/cover\/[^/]+\/([^/.]+)/);
+    if (urlMatch) return urlMatch[1];
+
+    return null;
   }
 
-  // Hàm tải và parse dữ liệu từ Google Drive
+  // Hàm tải và parse dữ liệu từ gist/url
   function fetchLines() {
     return new Promise((resolve) => {
       GM_xmlhttpRequest({
         method: 'GET',
         url: TEXT_URL,
         onload: function(response) {
-          const lines = response.responseText.split('\n');
-          episodeData = {};
+          try {
+            const lines = (response.responseText || '').split(/\r?\n/);
+            const data = {};
 
-          lines.forEach(line => {
-            const separatorIndex = line.indexOf(':');
-            if (separatorIndex !== -1) {
-              const ep = line.substring(0, separatorIndex).trim();
-              const text = line.substring(separatorIndex + 1).trim();
-              
-              if (!episodeData[ep]) episodeData[ep] = [];
-              if (text.length > 0) episodeData[ep].push(text);
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i];
+              const separatorIndex = line.indexOf(':');
+              if (separatorIndex !== -1) {
+                const ep = line.substring(0, separatorIndex).trim();
+                const text = line.substring(separatorIndex + 1).trim();
+
+                if (!data[ep]) data[ep] = [];
+                if (text.length > 0) data[ep].push(text);
+              }
             }
-          });
-          log('Data đã load theo tập:', episodeData);
-          resolve(true);
+            episodeData = data;
+            log('Data đã load theo tập:', Object.keys(episodeData).length, 'tập');
+            resolve(true);
+          } catch (err) {
+            log('Lỗi parse data text:', err);
+            resolve(false);
+          }
+        },
+        onerror: function(err) {
+          log('Lỗi fetchLines:', err);
+          resolve(false);
         }
       });
     });
@@ -79,28 +95,35 @@
 
   function setNativeValue(element, value) {
     const proto = Object.getPrototypeOf(element);
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    const ownSetter = Object.getOwnPropertyDescriptor(element, 'value')?.set;
-    if (setter && setter !== ownSetter) {
-      setter.call(element, value);
-    } else if (ownSetter) {
-      ownSetter.call(element, value);
+    const valSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set ||
+                      Object.getOwnPropertyDescriptor(element, 'value')?.set;
+    if (valSetter) {
+      valSetter.call(element, value);
     } else {
       element.value = value;
     }
     element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   function setContentEditable(element, value) {
     element.focus();
-    document.execCommand('selectAll', false, null);
-    document.execCommand('insertText', false, value);
+    try {
+      document.execCommand('selectAll', false, null);
+      document.execCommand('insertText', false, value);
+    } catch (e) {
+      element.textContent = value;
+    }
     element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   // Thực hiện thao tác nhập và gửi
   async function sendOne() {
-    if (!currentEpisode) return;
+    if (!currentEpisode) {
+      currentEpisode = getCurrentEpisode();
+      if (!currentEpisode) return;
+    }
     const availableTexts = episodeData[currentEpisode];
 
     if (!availableTexts || availableTexts.length === 0) {
@@ -129,14 +152,13 @@
     }
 
     if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-      //input.focus();
       setNativeValue(input, text);
     } else {
       setContentEditable(input, text);
     }
 
     // Đợi một chút để UI nhận diện nội dung
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 600));
 
     const btn = document.querySelector(SELECTORS.submitBtn);
     if (btn) {
@@ -153,8 +175,7 @@
     const newEp = getCurrentEpisode();
     if (newEp && newEp !== currentEpisode) {
       log(`Phát hiện chuyển tập: ${currentEpisode} -> ${newEp}`);
-      // Ghi lại dòng log: tập cũ : số lần đã chạy trước khi chuyển tập
-      if (currentEpisode !== null) {
+      if (currentEpisode !== null && runCount > 0) {
         addLogLine(currentEpisode, runCount);
       }
       currentEpisode = newEp;
@@ -162,20 +183,17 @@
     }
   }
 
-  // --- Chạy kiểm tra định kỳ 40 phút (40 * 60 * 1000 ms) ---
-  //setInterval(checkEpisodeChange, 40 * 60 * 1000);
   // Chu kỳ chạy logic (Click mở khung -> Chờ UI -> Nhập -> Gửi -> Lên lịch tiếp)
   async function executeCycle() {
     if (!running) return;
     checkEpisodeChange();
 
-    // 1. Kích hoạt khung chat trước
+    // 1. Kích hoạt khung chat nếu có nút login/expand
     const loginBtn = document.querySelector(SELECTORS.loginBtn);
     if (loginBtn) {
       loginBtn.click();
-      // Đợi 5 giây để UI bung ra
-      await new Promise((r) => setTimeout(r, 5000));
-      window.scrollTo(0, 0); // Scroll lên đầu theo logic ban đầu của bạn
+      // Đợi UI bung ra
+      await new Promise((r) => setTimeout(r, 4000));
     }
 
     // 2. Chèn và gửi text
@@ -201,11 +219,13 @@
     updateButtonUI();
     if (running) {
       log('Bật auto gửi discussion');
-      // Khi vừa bật lại, hẹn giờ random rồi mới chạy
       scheduleNext();
     } else {
       log('Tắt auto gửi discussion');
-      clearTimeout(timer);
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
     }
   }
 
@@ -217,6 +237,10 @@
   let toggleBtn = null;
 
   function createToggleButton() {
+    if (document.getElementById('auto-discussion-toggle-btn')) {
+      toggleBtn = document.getElementById('auto-discussion-toggle-btn');
+      return;
+    }
     toggleBtn = document.createElement('button');
     toggleBtn.id = 'auto-discussion-toggle-btn';
     Object.assign(toggleBtn.style, {
@@ -250,14 +274,13 @@
     }
   }
 
- 
   // ====== Panel log số tập / số lần chạy ======
   let logPanel = null;
   let logList = null;
-  const LOG_ROW_HEIGHT = 30; // px, chiều cao mỗi dòng (đồng bộ với CSS bên dưới)
-  const LOG_MAX_LINES = 5;
+  const LOG_ROW_HEIGHT = 30; // px
+  const LOG_MAX_LINES = 8;
   const PANEL_WIDTH = 200;
- 
+
   function injectPanelStyles() {
     if (document.getElementById('auto-log-panel-styles')) return;
     const style = document.createElement('style');
@@ -267,7 +290,7 @@
         position: fixed;
         bottom: 200px;
         right: 20px;
-        z-index: 99999;
+        z-index: 999999;
         width: ${PANEL_WIDTH}px;
         background: linear-gradient(180deg, rgba(28,28,32,0.92), rgba(18,18,22,0.92));
         backdrop-filter: blur(10px);
@@ -282,14 +305,16 @@
       #auto-log-panel .alp-header {
         display: flex;
         align-items: center;
+        justify-content: center;
         gap: 6px;
         padding: 8px 12px;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 600;
         letter-spacing: 0.3px;
         color: #7ec7d8;
         text-transform: uppercase;
         border-bottom: 1px solid rgba(255,255,255,0.07);
+        user-select: none;
       }
       #auto-log-panel .alp-list {
         max-height: ${LOG_ROW_HEIGHT * LOG_MAX_LINES}px;
@@ -348,59 +373,70 @@
     `;
     document.head.appendChild(style);
   }
- 
+
   function createLogPanel() {
+    if (document.getElementById('auto-log-panel')) {
+      logPanel = document.getElementById('auto-log-panel');
+      logList = logPanel.querySelector('.alp-list');
+      return;
+    }
+
     injectPanelStyles();
- 
+
     logPanel = document.createElement('div');
     logPanel.id = 'auto-log-panel';
- 
+
     const header = document.createElement('div');
     header.className = 'alp-header';
-    header.textContent = '🎨🎪🎭 LOGS 🎨🎪🎭';
+    header.textContent = '🎨 DISCUSS LOGS 🎨';
     logPanel.appendChild(header);
- 
+
     logList = document.createElement('div');
     logList.className = 'alp-list';
     logPanel.appendChild(logList);
- 
+
     renderEmptyState();
     document.body.appendChild(logPanel);
   }
- 
+
   function renderEmptyState() {
-    logList.innerHTML = '';
+    if (!logList) return;
+    logList.textContent = '';
     const empty = document.createElement('div');
     empty.className = 'alp-empty';
     empty.textContent = 'Chưa có dữ liệu';
     logList.appendChild(empty);
   }
- 
+
   function addLogLine(episode, count) {
     if (!logPanel || !logList) return;
- 
+
     const emptyEl = logList.querySelector('.alp-empty');
     if (emptyEl) emptyEl.remove();
- 
+
+    // Giới hạn số dòng DOM để chống phình ram
+    while (logList.children.length >= 50) {
+      logList.removeChild(logList.firstChild);
+    }
+
     const row = document.createElement('div');
     row.className = 'alp-row';
- 
+
     const epEl = document.createElement('span');
     epEl.className = 'alp-ep';
     epEl.textContent = `🚀 Tập ${episode}`;
- 
+
     const countEl = document.createElement('span');
     countEl.className = 'alp-count';
-    countEl.textContent = count;
- 
+    countEl.textContent = String(count);
+
     row.appendChild(epEl);
     row.appendChild(countEl);
     logList.appendChild(row);
- 
-    // Tự cuộn xuống dòng mới nhất
+
     logList.scrollTop = logList.scrollHeight;
   }
- 
+
   function initButtonWhenReady() {
     if (document.body) {
       createToggleButton();
@@ -409,17 +445,24 @@
       setTimeout(initButtonWhenReady, 200);
     }
   }
-  // Khởi động
-  window.addEventListener('load', async () => {
-    initButtonWhenReady();
 
-    // Bước quan trọng: Tải text từ file trước khi bắt đầu vòng lặp
+  // Khởi động
+  async function init() {
+    initButtonWhenReady();
+    currentEpisode = getCurrentEpisode();
+
+    // Tải text từ file trước khi bắt đầu vòng lặp
     const hasLines = await fetchLines();
-    
+
     if (hasLines && running) {
       log('Tải dữ liệu thành công, chuẩn bị lượt chạy đầu tiên...');
-      // Đợi 5s sau khi load trang rồi kích hoạt chu kỳ đầu tiên
       setTimeout(executeCycle, 5000);
     }
-  });
+  }
+
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(init, 2000);
+  } else {
+    window.addEventListener('load', () => setTimeout(init, 2000), { once: true });
+  }
 })();
